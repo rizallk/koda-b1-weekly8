@@ -1,0 +1,305 @@
+@baseUrl = http://localhost:5041
+
+# Key statis untuk pengujian idempotency (retry & payload mismatch)
+@topupIdempotencyKey = 22222222-2222-4222-8222-222222222222
+@transferIdempotencyKey = 11111111-1111-4111-8111-111111111111
+
+### ================== AUTH SETUP ==================
+### Login Customer (Rizal - UserId 2 / Wallet W001)
+# @name loginCustomer
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "rizal@example.com",
+  "password": "Customer@123"
+}
+
+### Login Admin (Admin - UserId 1)
+# @name loginAdmin
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "admin@ewallet.com",
+  "password": "AdminEwallet@123"
+}
+
+### ================== RESILIENCE PATTERN (PAYMENT GATEWAY CLIENT) ==================
+### [Harus 200 OK] 1. Skenario Normal
+GET {{baseUrl}}/api/v1/demo/paymentgateway?scenario=normal
+Accept: application/json
+
+### [Harus 200 OK] 2. Skenario Transient Failure (Auto-Retry Berhasil di Attempt ke-3)
+# Mock gagal 503 pada attempt 1 & 2, lalu sukses di retry ke-2 (lihat log terminal mock)
+GET {{baseUrl}}/api/v1/demo/paymentgateway?scenario=transient
+Accept: application/json
+
+### [Harus 504 Gateway Timeout] 3. Skenario Slow Response (AttemptTimeout 3s < Delay Mock 10s)
+GET {{baseUrl}}/api/v1/demo/paymentgateway?scenario=slow
+Accept: application/json
+
+### [Harus 503] 4A. Skenario Down -> Jalankan 5x berturut-turut untuk memicu Circuit Breaker!
+# Request 1-4: 503 "PaymentGateway Unavailable" (MinimumThroughput = 4 tercapai -> Circuit OPEN 10s)
+# Request 5: 503 "PaymentGateway temporarily unavailable" (Fail-fast dari BrokenCircuitException)
+GET {{baseUrl}}/api/v1/demo/paymentgateway?scenario=down
+Accept: application/json
+
+### [Harus 200 OK] 4B. Pemulihan Circuit Breaker (Jalankan setelah menunggu > 10 detik dari langkah 4A)
+GET {{baseUrl}}/api/v1/demo/paymentgateway?scenario=normal
+Accept: application/json
+
+### [Harus 503] 5. Connection Refused (Server Mock PaymentGateway dalam keadaan mati)
+GET {{baseUrl}}/api/v1/demo/paymentgateway?scenario=normal
+Accept: application/json
+
+### ================== USER PROFILE (CUSTOMER & ADMIN) ==================
+### Get My Profile (Customer)
+GET {{baseUrl}}/api/v1/users/profile
+Accept: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+### Update My Profile (Customer)
+PUT {{baseUrl}}/api/v1/users/profile
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+{
+  "userName": "rizal.kadamong",
+  "fullName": "Rizal Kadamong",
+  "email": "rizallkadamong@gmail.com",
+  "phoneNumber": "082347711639"
+}
+
+### ================== CUSTOMER HISTORY (Policy: CanTransact) ==================
+### Get My Transaction History
+GET {{baseUrl}}/api/v1/users/me/transactions?page=1&pageSize=10
+Accept: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+### Get My Wallet Mutation History
+GET {{baseUrl}}/api/v1/users/me/mutations?page=1&pageSize=10
+Accept: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+### ================== ADMIN USER MANAGEMENT (Policy: CanManageUsers) ==================
+### Get All Users (Search, Filter & Pagination)
+GET {{baseUrl}}/api/v1/users?search=&status=&role=&page=1&pageSize=10
+Accept: application/json
+Authorization: Bearer {{loginAdmin.response.body.$.accessToken}}
+
+### Get User Detail by ID
+GET {{baseUrl}}/api/v1/users/3
+Accept: application/json
+Authorization: Bearer {{loginAdmin.response.body.$.accessToken}}
+
+### Update User Status (ACTIVE / SUSPENDED -> tercatat di AuditLogs)
+PATCH {{baseUrl}}/api/v1/users/3/status
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginAdmin.response.body.$.accessToken}}
+
+{
+  "status": "ACTIVE",
+  "reason": "Akun diaktifkan kembali setelah verifikasi."
+}
+
+### ================== PAYMENT METHODS ==================
+### Get All Payment Methods (Authenticated)
+GET {{baseUrl}}/api/v1/payment-methods?isActive=
+Accept: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+### ================== TOP UP REQUESTS (ADMIN ONLY) ==================
+### Get All Top Up Requests (Policy: CanManageUsers)
+GET {{baseUrl}}/api/v1/topup-requests
+Accept: application/json
+Authorization: Bearer {{loginAdmin.response.body.$.accessToken}}
+
+### ================== WALLETS, TOP UP & IDEMPOTENCY (CUSTOMER ONLY) ==================
+### Get My Wallet (Berdasarkan JWT Sub)
+# @name myWallet
+GET {{baseUrl}}/api/v1/wallets/me
+Accept: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+### Lookup Recipient Wallet Sebelum Transfer (Contoh: W003)
+# @name recipientWallet
+GET {{baseUrl}}/api/v1/wallets/lookup/W003
+Accept: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+### [Harus 400 Bad Request] Top Up Tanpa Idempotency-Key
+POST {{baseUrl}}/api/v1/wallets/me/topup
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+{
+  "paymentMethodId": 1,
+  "amount": 50000
+}
+
+### [Harus 200 OK] 1. Create Top Up Request Pertama (Status PENDING, saldo belum bertambah)
+# @name requestTopUp
+POST {{baseUrl}}/api/v1/wallets/me/topup
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+Idempotency-Key: {{topupIdempotencyKey}}
+
+{
+  "paymentMethodId": 1,
+  "amount": 50000
+}
+
+### [Harus 200 OK - Cached] 2. Retry Top Up dengan Key SAMA & Payload SAMA
+# Harus mengembalikan topUpRequestId & providerReference (VA) yang sama persis tanpa membuat tiket baru
+POST {{baseUrl}}/api/v1/wallets/me/topup
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+Idempotency-Key: {{topupIdempotencyKey}}
+
+{
+  "paymentMethodId": 1,
+  "amount": 50000.00
+}
+
+### [Harus 409 Conflict] 3. Top Up dengan Key SAMA tetapi Nominal BERBEDA
+POST {{baseUrl}}/api/v1/wallets/me/topup
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+Idempotency-Key: {{topupIdempotencyKey}}
+
+{
+  "paymentMethodId": 1,
+  "amount": 100000
+}
+
+### [Harus 200 OK] 4. Confirm Top Up Pertama (Status PENDING -> PAID & saldo bertambah 1x)
+POST {{baseUrl}}/api/v1/wallets/topup/{{requestTopUp.response.body.$.topUpRequestId}}/confirm
+Accept: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+### [Harus 409 Conflict] 5. Confirm Top Up Ulang / Double Click (Natural Idempotency)
+# Ditolak karena status sudah PAID sehingga saldo tidak bertambah 2 kali
+POST {{baseUrl}}/api/v1/wallets/topup/{{requestTopUp.response.body.$.topUpRequestId}}/confirm
+Accept: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+### ================== TRANSFER & IDEMPOTENCY (CUSTOMER ONLY) ==================
+### [Harus 400 Bad Request] 1. Transfer Tanpa Header Idempotency-Key
+POST {{baseUrl}}/api/v1/transfers
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+{
+  "senderWalletId": {{myWallet.response.body.$.id}},
+  "receiverWalletId": {{recipientWallet.response.body.$.walletId}},
+  "amount": 25000,
+  "description": "Transfer tanpa idempotency key"
+}
+
+### [Harus 400 Bad Request] 2. Transfer dengan Guid.Empty
+POST {{baseUrl}}/api/v1/transfers
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+Idempotency-Key: 00000000-0000-0000-0000-000000000000
+
+{
+  "senderWalletId": {{myWallet.response.body.$.id}},
+  "receiverWalletId": {{recipientWallet.response.body.$.walletId}},
+  "amount": 25000,
+  "description": "Transfer dengan Guid Empty"
+}
+
+### [Harus 200 OK] 3. Transfer Balance Pertama (Saldo terpotong 1x)
+POST {{baseUrl}}/api/v1/transfers
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+Idempotency-Key: {{transferIdempotencyKey}}
+
+{
+  "senderWalletId": {{myWallet.response.body.$.id}},
+  "receiverWalletId": {{recipientWallet.response.body.$.walletId}},
+  "amount": 25000,
+  "description": "Transfer pengujian Weekly 8"
+}
+
+### [Harus 200 OK - Cached] 4. Retry Transfer dengan Key SAMA & Payload SAMA (Normalisasi Hash)
+# Amount 25000.00 dan spasi ekstra pada description menghasilkan SHA-256 hash identik; saldo tidak terpotong lagi
+POST {{baseUrl}}/api/v1/transfers
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+Idempotency-Key: {{transferIdempotencyKey}}
+
+{
+  "senderWalletId": {{myWallet.response.body.$.id}},
+  "receiverWalletId": {{recipientWallet.response.body.$.walletId}},
+  "amount": 25000.00,
+  "description": "   Transfer pengujian Weekly 8   "
+}
+
+### [Harus 409 Conflict] 5. Transfer dengan Key SAMA tetapi Nominal BERBEDA
+POST {{baseUrl}}/api/v1/transfers
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+Idempotency-Key: {{transferIdempotencyKey}}
+
+{
+  "senderWalletId": {{myWallet.response.body.$.id}},
+  "receiverWalletId": {{recipientWallet.response.body.$.walletId}},
+  "amount": 75000,
+  "description": "Transfer pengujian Weekly 8"
+}
+
+### [Harus 200 OK] 6. Transfer Transaksi Baru dengan Key Baru ({{$guid}} otomatis generate UUID baru)
+POST {{baseUrl}}/api/v1/transfers
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+Idempotency-Key: {{$guid}}
+
+{
+  "senderWalletId": {{myWallet.response.body.$.id}},
+  "receiverWalletId": {{recipientWallet.response.body.$.walletId}},
+  "amount": 10000,
+  "description": "Transfer kedua yang sah"
+}
+
+### ================== QA SECURITY & RBAC NEGATIVE TESTS ==================
+### [Harus 401 Unauthorized] Akses Wallet tanpa JWT Token
+GET {{baseUrl}}/api/v1/wallets/me
+Accept: application/json
+
+### [Harus 403 Forbidden] CUSTOMER mencoba mengakses daftar user milik ADMIN
+GET {{baseUrl}}/api/v1/users
+Accept: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+
+### [Harus 403 Forbidden] ADMIN mencoba mengakses wallet/transaksi milik CUSTOMER
+GET {{baseUrl}}/api/v1/wallets/me
+Accept: application/json
+Authorization: Bearer {{loginAdmin.response.body.$.accessToken}}
+
+### [Harus 403 Forbidden] CUSTOMER mencoba transfer memakai SenderWalletId milik orang lain
+POST {{baseUrl}}/api/v1/transfers
+Accept: application/json
+Content-Type: application/json
+Authorization: Bearer {{loginCustomer.response.body.$.accessToken}}
+Idempotency-Key: {{$guid}}
+
+{
+  "senderWalletId": 8,
+  "receiverWalletId": 7,
+  "amount": 10000,
+  "description": "Percobaan akses wallet milik user lain"
+}
