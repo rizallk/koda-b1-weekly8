@@ -25,6 +25,11 @@ Content-Type: application/json
   "password": "AdminEwallet@123"
 }
 
+### ================== REDIS TEST CONNECTION ==================
+GET {{baseUrl}}/api/v1/dev/redis-test
+Accept: application/json
+
+
 ### ================== RESILIENCE PATTERN (PAYMENT GATEWAY CLIENT) ==================
 ### [Harus 200 OK] 1. Skenario Normal
 GET {{baseUrl}}/api/v1/demo/paymentgateway?scenario=normal

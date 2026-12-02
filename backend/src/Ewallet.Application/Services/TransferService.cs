@@ -14,6 +14,7 @@ namespace Ewallet.Application.Services;
 
 public sealed class TransferService(
   IWalletRepository walletRepository, IIdempotencyRequestRepository idempotencyRequestRepository,
+  ICacheService cacheService,
   IUnitOfWork uow) : ITransferService
 {
   private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -21,6 +22,7 @@ public sealed class TransferService(
   private readonly IUnitOfWork _uow = uow;
   private readonly IWalletRepository _walletRepository = walletRepository;
   private readonly IIdempotencyRequestRepository _idempotencyRequestRepository = idempotencyRequestRepository;
+  private readonly ICacheService _cacheService = cacheService;
 
   public async Task<Result<TransactionResponse?>> TransferAsync(
     long actorUserId,
@@ -247,6 +249,16 @@ public sealed class TransferService(
       // Commit
       await _uow.CommitTransactionAsync(cancellationToken);
       isCommitted = true;
+
+      // Invalidate cache redis
+      await Task.WhenAll(
+        _cacheService.RemoveAsync(CacheKeys.WalletById(senderWallet.Id), cancellationToken),
+        _cacheService.RemoveAsync(CacheKeys.WalletByUserId(senderWallet.UserId), cancellationToken),
+        _cacheService.RemoveAsync(CacheKeys.TransactionSummary(senderWallet.Id), cancellationToken),
+        _cacheService.RemoveAsync(CacheKeys.WalletById(receiverWallet.Id), cancellationToken),
+        _cacheService.RemoveAsync(CacheKeys.WalletByUserId(receiverWallet.UserId), cancellationToken),
+        _cacheService.RemoveAsync(CacheKeys.TransactionSummary(receiverWallet.Id), cancellationToken)
+      );
 
       return Result<TransactionResponse?>.Success(response);
     }

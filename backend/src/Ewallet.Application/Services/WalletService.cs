@@ -20,6 +20,7 @@ public sealed class WalletService(
   IUserService userService,
   ITopUpRequestRepository topUpRequestRepository,
   IIdempotencyRequestRepository idempotencyRequestRepository,
+  ICacheService cacheService,
   ILogger<WalletService> logger) : IWalletService
 {
   private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -31,6 +32,7 @@ public sealed class WalletService(
   private readonly ITopUpRequestRepository _topUpRequestRepository = topUpRequestRepository;
   private readonly IIdempotencyRequestRepository _idempotencyRequestRepository = idempotencyRequestRepository;
   private readonly ILogger<WalletService> _logger = logger;
+  private readonly ICacheService _cacheService = cacheService;
 
   public async Task<Result<WalletResponse?>> GetByUserIdAsync(long userId, CancellationToken cancellationToken = default)
   {
@@ -40,7 +42,11 @@ public sealed class WalletService(
       return Result<WalletResponse?>.Failure(ResultErrorType.Validation, "User ID tidak valid.");
     }
 
-    var wallet = await _walletRepository.GetWalletResponseByUserIdAsync(userId, cancellationToken);
+    var wallet = await _cacheService.GetOrCreateAsync(
+       CacheKeys.WalletByUserId(userId),
+       ct => _walletRepository.GetWalletResponseByUserIdAsync(userId, ct),
+       TimeSpan.FromMinutes(3),
+       cancellationToken);
 
     if (wallet is null)
     {
@@ -59,7 +65,11 @@ public sealed class WalletService(
       return Result<WalletResponse?>.Failure(ResultErrorType.Validation, "Wallet ID tidak valid");
     }
 
-    var wallet = await _walletRepository.GetWalletResponseByIdAsync(id, cancellationToken);
+    var wallet = await _cacheService.GetOrCreateAsync(
+      CacheKeys.WalletById(id),
+      ct => _walletRepository.GetWalletResponseByIdAsync(id, ct),
+      TimeSpan.FromMinutes(3),
+      cancellationToken);
 
     if (wallet is null)
     {
@@ -80,7 +90,13 @@ public sealed class WalletService(
       return Result<RecipientWalletResponse?>.Failure(ResultErrorType.Validation, "Wallet number tidak boleh kosong");
     }
 
-    var recipient = await _walletRepository.GetRecipientByWalletNumberAsync(walletNumber.Trim(), cancellationToken);
+    var normalizedNumber = walletNumber.Trim();
+
+    var recipient = await _cacheService.GetOrCreateAsync(
+      CacheKeys.RecipientByWalletNumber(normalizedNumber),
+      ct => _walletRepository.GetRecipientByWalletNumberAsync(normalizedNumber, ct),
+      TimeSpan.FromMinutes(15),
+      cancellationToken);
 
     if (recipient is null)
     {

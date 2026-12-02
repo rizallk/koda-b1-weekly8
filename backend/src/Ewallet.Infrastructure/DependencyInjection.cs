@@ -2,7 +2,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Ewallet.Application.Interfaces;
+using Ewallet.Application.Abstractions;
 using Ewallet.Application.Repositories;
 using Ewallet.Infrastructure.Persistence;
 using Ewallet.Infrastructure.Repositories;
